@@ -1,0 +1,19 @@
+[package]
+name = "nestrs-nest-mail"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/nestrust/nestrs-mail"
+description = "Async SMTP and escaped message templates for Nest Rust"
+
+[lib]
+name = "nest_mail"
+path = "index.rs"
+
+[dependencies]
+lettre = { version = "0.11.19", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1-rustls-tls"] }
+minijinja = "2"
+nest-core = { package = "nestrs-nest", path = "../nestrs-nest/packages/core", version = "0.2.0" }
+serde = "1"
+thiserror = "2"
