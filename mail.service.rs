@@ -1,8 +1,11 @@
+use crate::{MailOptions, MailReceipt, NativeMailerError, SendTemplateMail};
 use lettre::{
-    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+    AsyncSmtpTransport, Message, Tokio1Executor,
     message::{Mailbox, MultiPart, SinglePart},
 };
 use minijinja::{AutoEscape, Environment};
+use nest_core::Injectable;
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MailError {
@@ -24,13 +27,16 @@ pub struct SendMail {
 }
 
 pub struct MailService {
-    from: Mailbox,
-    transport: AsyncSmtpTransport<Tokio1Executor>,
+    options: Arc<MailOptions>,
 }
 
 impl MailService {
     pub fn new(from: Mailbox, transport: AsyncSmtpTransport<Tokio1Executor>) -> Self {
-        Self { from, transport }
+        Self::from_options(Arc::new(MailOptions {
+            from,
+            transport: Arc::new(transport),
+            templates: Default::default(),
+        }))
     }
 
     pub fn render_html(
@@ -44,24 +50,74 @@ impl MailService {
     }
 
     pub async fn send(&self, mail: SendMail) -> Result<(), MailError> {
+        match self.deliver(None, mail).await {
+            Ok(_) => Ok(()),
+            Err(NativeMailerError::Legacy(error)) => Err(error),
+            // Legacy callers keep their closed error type. Native transport
+            // details are available from send_mail/sendMail.
+            Err(_) => Err(MailError::InvalidMessage),
+        }
+    }
+
+    #[allow(non_snake_case)]
+    pub async fn sendMail<T: serde::Serialize>(
+        &self,
+        mail: SendTemplateMail<T>,
+    ) -> Result<MailReceipt, NativeMailerError> {
+        self.send_mail(mail).await
+    }
+
+    pub async fn send_mail<T: serde::Serialize>(
+        &self,
+        mail: SendTemplateMail<T>,
+    ) -> Result<MailReceipt, NativeMailerError> {
+        let html = self
+            .options
+            .templates
+            .render(&mail.template, &mail.context)?;
+        self.deliver(
+            mail.from,
+            SendMail {
+                to: mail.to,
+                subject: mail.subject,
+                text: mail.text,
+                html: Some(html),
+            },
+        )
+        .await
+    }
+
+    async fn deliver(
+        &self,
+        from: Option<Mailbox>,
+        mail: SendMail,
+    ) -> Result<MailReceipt, NativeMailerError> {
         if mail.to.is_empty() {
-            return Err(MailError::InvalidMessage);
+            return Err(MailError::InvalidMessage.into());
         }
         let mut message = Message::builder()
-            .from(self.from.clone())
+            .from(from.unwrap_or_else(|| self.options.from.clone()))
             .subject(mail.subject);
         for recipient in mail.to {
             message = message.to(recipient);
         }
         let message = match (mail.text, mail.html) {
             (Some(text), Some(html)) => {
-                message.multipart(MultiPart::alternative_plain_html(text, html))?
+                message.multipart(MultiPart::alternative_plain_html(text, html))
             }
-            (Some(text), None) => message.singlepart(SinglePart::plain(text))?,
-            (None, Some(html)) => message.singlepart(SinglePart::html(html))?,
-            (None, None) => return Err(MailError::InvalidMessage),
-        };
-        self.transport.send(message).await?;
-        Ok(())
+            (Some(text), None) => message.singlepart(SinglePart::plain(text)),
+            (None, Some(html)) => message.singlepart(SinglePart::html(html)),
+            (None, None) => return Err(MailError::InvalidMessage.into()),
+        }
+        .map_err(MailError::from)?;
+        self.options.transport.deliver(message).await
+    }
+}
+
+#[Injectable]
+impl MailService {
+    #[inject]
+    fn from_options(options: Arc<MailOptions>) -> Self {
+        Self { options }
     }
 }
