@@ -1,7 +1,9 @@
-use crate::MailService;
+use crate::{MailOptions, MailService};
 use nest_core::{
     injector::instance_wrapper::InjectionToken,
-    interfaces::module_definition_interface::{ModuleDefinition, ModuleMetadata, NativeProvider},
+    interfaces::module_definition_interface::{
+        AsyncModuleOptions, ModuleDefinition, ModuleMetadata, NativeInjectable, NativeProvider,
+    },
 };
 use std::sync::Arc;
 
@@ -19,5 +21,16 @@ impl MailModule {
         ));
         module.exports.push(token);
         ModuleDefinition::dynamic_module(module)
+    }
+    pub fn for_root_async(options: AsyncModuleOptions<MailOptions>) -> ModuleDefinition {
+        let mut module = ModuleMetadata::new::<Self>("MailModule");
+        module.providers.push(MailService::provider());
+        module.exports.push(InjectionToken::of::<MailService>());
+        module.registerAsync(InjectionToken::of::<MailOptions>(), options)
+    }
+
+    #[allow(non_snake_case)]
+    pub fn forRootAsync(options: AsyncModuleOptions<MailOptions>) -> ModuleDefinition {
+        Self::for_root_async(options)
     }
 }
